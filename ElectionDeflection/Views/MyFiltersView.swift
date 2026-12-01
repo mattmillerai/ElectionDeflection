@@ -105,13 +105,19 @@ struct MyFiltersView: View {
                         Text("Your Pro subscription has ended. Your filters are saved but inactive, and can't be edited until you resubscribe.")
                             .font(.subheadline)
                             .foregroundColor(.brandGold)
-                            .listRowBackground(Color.white.opacity(0.1))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .listRowBackground(cardBackground)
+                            .listRowInsets(cardInsets)
+                            .listRowSeparator(.hidden)
                             .accessibilityIdentifier("myFilters.lapsedBanner")
                     }
 
                     if viewModel.rules.isEmpty {
                         emptyState
-                            .listRowBackground(Color.white.opacity(0.1))
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(cardInsets)
+                            .listRowSeparator(.hidden)
                     } else {
                         ForEach(viewModel.rules) { rule in
                             Button {
@@ -121,7 +127,9 @@ struct MyFiltersView: View {
                             } label: {
                                 ruleRow(rule)
                             }
-                            .listRowBackground(Color.white.opacity(0.1))
+                            .listRowBackground(cardBackground)
+                            .listRowInsets(cardInsets)
+                            .listRowSeparator(.hidden)
                             .accessibilityHint(storeService.isProTier ? "Double tap to edit" : "")
                         }
                         .onDelete { offsets in
@@ -134,9 +142,12 @@ struct MyFiltersView: View {
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.5))
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
                         .listRowBackground(Color.clear)
+                        .listRowInsets(cardInsets)
+                        .listRowSeparator(.hidden)
                 }
-                .listStyle(.insetGrouped)
+                .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .readableWidth()
             }
@@ -145,6 +156,19 @@ struct MyFiltersView: View {
             UserFilterRuleEditor(viewModel: viewModel, rule: editorRule)
                 .modifier(OpaqueSheetBackground(isProTier: storeService.isProTier))
         }
+    }
+
+    // Each rule is its own fully rounded card matching SettingsView.settingsSection
+    // (white 10% fill, 12pt radius, 20pt side margin). A plain list with a custom
+    // RoundedRectangle row background avoids insetGrouped's first/last-row corner
+    // rounding, which left the row backgrounds square on the bottom.
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.white.opacity(0.1))
+    }
+
+    private var cardInsets: EdgeInsets {
+        EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20)
     }
 
     private var emptyState: some View {
@@ -181,7 +205,8 @@ struct MyFiltersView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(rule.pattern), \(rule.kind == .regex ? "regex" : "keyword"), \(rule.action == .block ? "block" : "always allow")")
     }

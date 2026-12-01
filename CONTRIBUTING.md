@@ -55,7 +55,7 @@ Have an idea? [Open a feature request](https://github.com/mattmillerai/ElectionD
 
 ### Adaptive layout and iPhone Duo
 
-- **iOS 16 floor.** The deployment target stays iOS 16.0 and CI builds with Xcode 26. Any symbol newer than iOS 16 needs `#available` plus an `#if` compile-time guard so the Xcode 26 build still compiles. Don't adopt the iOS 27.1-only `ArrangementView`, `ReservedRegion`, or `toolbarVerticalEdge`.
+- **iOS 16 floor.** The deployment target stays iOS 16.0 and CI and TestFlight build with Xcode 27.1 (see `RELEASING.md`), but Xcode 26 is still the supported local minimum. Any symbol newer than iOS 16 needs `#available` plus an `#if` compile-time guard so an Xcode 26 build still compiles. Don't adopt the iOS 27.1-only `ArrangementView`, `ReservedRegion`, or `toolbarVerticalEdge`.
 - **Lay out by available space.** Use `@Environment(\.horizontalSizeClass)` and the measured width (`GeometryReader`, `ViewThatFits`). Never branch on `UIDevice.current.orientation`, `userInterfaceIdiom`, `UIScreen.main`, or fixed device sizes.
 - **Keep state across fold and rotate.** Switch layouts with `AnyLayout` (`HStackLayout` / `VStackLayout`) or `ViewThatFits`, not `if wide { A } else { B }` around views that hold state.
 - **Never persist typed text** to survive a fold or resize (no `@SceneStorage`, `@AppStorage`, `UserDefaults`, or files).
