@@ -39,12 +39,20 @@ struct StoreKitPurchasePerformer: PurchasePerforming {
 struct EntitlementDetail: Equatable {
     let productID: String
     let expirationDate: Date?  // nil for lifetime (non-consumable)
+    /// True when the winning transaction was received through Family Sharing.
+    var isFamilyShared: Bool = false
 }
 
 /// Abstraction over entitlement checking.
 protocol EntitlementChecking: Sendable {
     func isEntitled(productIDs: Set<String>) async -> Bool
     func entitlementDetail(productIDs: Set<String>) async -> EntitlementDetail?
+    /// Whether the subscription `productID` will auto-renew, or nil when unknown.
+    func willAutoRenew(productID: String) async -> Bool?
+}
+
+extension EntitlementChecking {
+    func willAutoRenew(productID: String) async -> Bool? { nil }
 }
 
 struct StoreKitEntitlementChecker: EntitlementChecking {
@@ -63,12 +71,30 @@ struct StoreKitEntitlementChecker: EntitlementChecking {
             candidates.append(EntitlementCandidate(
                 productID: transaction.productID,
                 expirationDate: transaction.expirationDate,
-                isRevoked: transaction.revocationDate != nil
+                isRevoked: transaction.revocationDate != nil,
+                isFamilyShared: transaction.ownershipType == .familyShared
             ))
         }
+        // A purchased Family Upgrade only counts alongside a non-revoked Lifetime; the policy
+        // checks that against the full candidate list.
         return ProEntitlementPolicy.bestEntitlement(from: candidates, productIDs: productIDs).map {
-            EntitlementDetail(productID: $0.productID, expirationDate: $0.expirationDate)
+            EntitlementDetail(productID: $0.productID, expirationDate: $0.expirationDate,
+                              isFamilyShared: $0.isFamilyShared)
         }
+    }
+
+    func willAutoRenew(productID: String) async -> Bool? {
+        // Product.SubscriptionInfo.status(for:) needs the App Store Connect group ID, which differs
+        // from the local .storekit ID, so go through the product (statuses cover its whole group).
+        guard let product = try? await Product.products(for: [productID]).first,
+              let statuses = try? await product.subscription?.status else { return nil }
+        for status in statuses {
+            guard case .verified(let transaction) = status.transaction,
+                  transaction.productID == productID,
+                  case .verified(let renewalInfo) = status.renewalInfo else { continue }
+            return renewalInfo.willAutoRenew
+        }
+        return nil
     }
 }
 
@@ -133,6 +159,8 @@ final class StoreKitService: ObservableObject {
         case annual(renewalDate: Date)
         case familyAnnual(renewalDate: Date)
         case lifetime
+        /// Family Lifetime, or Lifetime plus the Family Upgrade (purchased or shared).
+        case familyLifetime
         case none
 
         /// True for auto-renewing subscriptions (individual or Family), which have a
@@ -140,7 +168,7 @@ final class StoreKitService: ObservableObject {
         var isSubscription: Bool {
             switch self {
             case .annual, .familyAnnual: return true
-            case .lifetime, .none: return false
+            case .lifetime, .familyLifetime, .none: return false
             }
         }
 
@@ -149,6 +177,7 @@ final class StoreKitService: ObservableObject {
             case .annual: return "Pro — Annual"
             case .familyAnnual: return "Pro — Family Annual"
             case .lifetime: return "Pro — Lifetime"
+            case .familyLifetime: return "Pro — Family Lifetime"
             case .none: return "Pro"
             }
         }
@@ -173,18 +202,61 @@ final class StoreKitService: ObservableObject {
     /// Current subscription status (annual with renewal date, lifetime, or none).
     @Published private(set) var subscriptionStatus: SubscriptionStatus = .none
 
+    /// `renewalInfo.willAutoRenew` of the individual annual subscription, or nil when unknown
+    /// (products not loaded, no annual transaction, or unverified). Kept after a lifetime
+    /// purchase so the app can warn while the annual is still set to renew.
+    @Published private(set) var annualWillAutoRenew: Bool?
+
+    /// Switch-to-lifetime decision. The period end comes from StoreKit's
+    /// verified entitlement when available, else the App Group snapshot written since PR #42.
+    var lifetimeOfferDecision: SwitchToLifetimeOffer.Decision {
+        let snapshot = SharedDataManager.shared.proEntitlementSnapshot
+        return SwitchToLifetimeOffer.decision(
+            productID: currentEntitlement?.productID ?? snapshot.productID,
+            expirationDate: currentEntitlement?.expirationDate ?? snapshot.expirationDate,
+            annualWillAutoRenew: annualWillAutoRenew,
+            dismissedPeriodEnd: SharedDataManager.shared.lifetimeOfferDismissedPeriodEnd
+        )
+    }
+
+    /// Hides the card for the current renewal period only.
+    func dismissLifetimeOffer(periodEnd: Date) {
+        SharedDataManager.shared.lifetimeOfferDismissedPeriodEnd = periodEnd
+        objectWillChange.send()
+    }
+
     /// The verified best entitlement from the last check, or nil when free.
     @Published private(set) var currentEntitlement: EntitlementDetail?
+
+    /// Whether the active Family annual subscription will auto-renew (nil = unknown, or the user
+    /// is not on Family annual). Decides whether Family Lifetime is offered to Family subscribers.
+    @Published private(set) var familyAnnualWillAutoRenew: Bool?
 
     /// Product ID of the plan the user currently holds, or nil when free.
     var currentPlanProductID: String? { currentEntitlement?.productID }
 
+    private var currentCandidate: EntitlementCandidate? {
+        currentEntitlement.map {
+            EntitlementCandidate(productID: $0.productID, expirationDate: $0.expirationDate,
+                                 isFamilyShared: $0.isFamilyShared)
+        }
+    }
+
     /// Whether (and how) `productID` can be purchased given the current plan.
     func eligibility(for productID: String) -> PurchaseEligibility {
-        let current = currentEntitlement.map {
-            EntitlementCandidate(productID: $0.productID, expirationDate: $0.expirationDate)
-        }
-        return ProEntitlementPolicy.purchaseEligibility(current: current, target: productID)
+        ProEntitlementPolicy.purchaseEligibility(current: currentCandidate, target: productID)
+    }
+
+    /// Whether to show the Family Lifetime purchase option (respects the launch flag).
+    var shouldOfferFamilyLifetime: Bool {
+        ProEntitlementPolicy.shouldOfferFamilyLifetime(current: currentCandidate,
+                                                       familyAnnualWillAutoRenew: familyAnnualWillAutoRenew)
+    }
+
+    /// Whether to show the Family Upgrade ("Share Pro with your family") option to a Lifetime
+    /// purchaser (respects the launch flag).
+    var shouldOfferFamilyUpgrade: Bool {
+        ProEntitlementPolicy.shouldOfferFamilyUpgrade(current: currentCandidate)
     }
 
     // MARK: - Convenience Accessors
@@ -202,6 +274,16 @@ final class StoreKitService: ObservableObject {
     /// The lifetime (non-consumable) product, if loaded.
     var lifetimeProduct: Product? {
         products.first { $0.id == SharedConstants.proLifetimeProductID }
+    }
+
+    /// The Family Lifetime (non-consumable, family shareable) product, if loaded.
+    var familyLifetimeProduct: Product? {
+        products.first { $0.id == SharedConstants.proFamilyLifetimeProductID }
+    }
+
+    /// The Family Upgrade for Lifetime owners (non-consumable, family shareable), if loaded.
+    var familyUpgradeProduct: Product? {
+        products.first { $0.id == SharedConstants.proFamilyUpgradeProductID }
     }
 
     // MARK: - Private
@@ -266,6 +348,7 @@ final class StoreKitService: ObservableObject {
             isLoading = false
 
             cacheProductDisplayData(storeProducts)
+            await refreshRenewalInfo()
             logger.info("Loaded \(storeProducts.count) products from App Store: \(storeProducts.map { $0.id }.joined(separator: ", "))")
         } catch let error as StoreKitError {
             logger.error("Failed to load products: \(error.localizedDescription, privacy: .private)")
@@ -376,12 +459,48 @@ final class StoreKitService: ObservableObject {
         currentEntitlement = detail
         await updateProTierStatus(detail)
         subscriptionStatus = resolveSubscriptionStatus(from: detail)
+        await refreshFamilyAnnualRenewalStatus()
+        await refreshRenewalInfo()
         logger.info("Entitlement check complete: proTier=\(isEntitled)")
+    }
+
+    /// Re-reads whether an active Family annual subscription will auto-renew. Turning auto-renew
+    /// off does not produce a transaction update, so Settings also calls this when it appears.
+    func refreshFamilyAnnualRenewalStatus() async {
+        guard currentPlanProductID == SharedConstants.proFamilyAnnualProductID else {
+            familyAnnualWillAutoRenew = nil
+            return
+        }
+        familyAnnualWillAutoRenew = await entitlementChecker.willAutoRenew(
+            productID: SharedConstants.proFamilyAnnualProductID)
+    }
+
+    /// Reads `willAutoRenew` for the individual annual. Needs the loaded annual product; until
+    /// then (or on any failure) the value stays nil (unknown), which never counts as cancelled.
+    /// Family Annual shares the subscription group, so only the individual annual's status is used.
+    private func refreshRenewalInfo() async {
+        guard let subscription = annualProduct?.subscription else { return }
+        do {
+            let statuses = try await subscription.status
+            let active = statuses.first { status in
+                guard [.subscribed, .inGracePeriod, .inBillingRetryPeriod].contains(status.state),
+                      case .verified(let transaction) = status.transaction else { return false }
+                return transaction.productID == SharedConstants.proAnnualProductID
+            }
+            if case .verified(let info)? = active?.renewalInfo {
+                annualWillAutoRenew = info.willAutoRenew
+            } else {
+                annualWillAutoRenew = nil
+            }
+        } catch {
+            logger.error("Renewal info lookup failed: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     /// Derives subscription status from entitlement detail.
     private func resolveSubscriptionStatus(from detail: EntitlementDetail?) -> SubscriptionStatus {
         guard let detail else { return .none }
+        if ProEntitlementPolicy.isFamilyLifetimeProduct(detail.productID) { return .familyLifetime }
         if let renewalDate = detail.expirationDate {
             return ProEntitlementPolicy.isFamilyProduct(detail.productID)
                 ? .familyAnnual(renewalDate: renewalDate)
@@ -434,7 +553,10 @@ final class StoreKitService: ObservableObject {
     private func updateProTierStatus(_ detail: EntitlementDetail?) async {
         let manager = SharedDataManager.shared
         let snapshot = ProEntitlementPolicy.snapshotAfterCheck(
-            entitlement: detail.map { EntitlementCandidate(productID: $0.productID, expirationDate: $0.expirationDate) },
+            entitlement: detail.map {
+                EntitlementCandidate(productID: $0.productID, expirationDate: $0.expirationDate,
+                                     isFamilyShared: $0.isFamilyShared)
+            },
             previous: manager.proEntitlementSnapshot
         )
         let value = snapshot.cachedFlag
