@@ -169,6 +169,17 @@ final class SharedDataManager {
         set { defaults?.set(newValue, forKey: SharedConstants.hasSeenUpgradePromptKey) }
     }
 
+    // MARK: - Switch-to-lifetime card dismissal (main app only)
+
+    /// Expiration of the subscription period for which the card was dismissed.
+    var lifetimeOfferDismissedPeriodEnd: Date? {
+        get { defaults?.object(forKey: SharedConstants.lifetimeOfferDismissedPeriodKey) as? Date }
+        set {
+            if let newValue { defaults?.set(newValue, forKey: SharedConstants.lifetimeOfferDismissedPeriodKey) }
+            else { defaults?.removeObject(forKey: SharedConstants.lifetimeOfferDismissedPeriodKey) }
+        }
+    }
+
     // MARK: - V2 Welcome Seen (main app only)
 
     var hasSeenV2Welcome: Bool {

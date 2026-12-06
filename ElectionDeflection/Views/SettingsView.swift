@@ -1,4 +1,5 @@
 import SwiftUI
+import StoreKit
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +18,8 @@ struct SettingsView: View {
     @State private var showingTextSubmission = false
     @State private var showingAuditLog = false
     @State private var showingMyFilters = false
+    @State private var purchasingProductID: String?
+    @State private var familyPurchaseMessage: String?
 
     init() {
         _isFilterEnabled = State(initialValue: SharedDataManager.shared.isFilterEnabled)
@@ -214,6 +217,8 @@ struct SettingsView: View {
                                         .accessibilityLabel("Manage subscription")
                                     }
 
+                                    familyOfferRows
+
                                     Divider()
                                         .background(Color.white.opacity(0.15))
 
@@ -245,19 +250,32 @@ struct SettingsView: View {
                                     .accessibilityLabel("App icon selector")
                                 }
                             } else {
-                                Button {
-                                    showingProUpgrade = true
-                                } label: {
-                                    HStack {
-                                        Text("Upgrade to Pro")
-                                            .foregroundColor(.white)
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .foregroundColor(.white.opacity(0.4))
+                                VStack(spacing: 0) {
+                                    Button {
+                                        showingProUpgrade = true
+                                    } label: {
+                                        HStack {
+                                            Text("Upgrade to Pro")
+                                                .foregroundColor(.white)
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .foregroundColor(.white.opacity(0.4))
+                                        }
+                                        .padding(16)
                                     }
-                                    .padding(16)
+                                    .accessibilityLabel("Upgrade to Pro")
+
+                                    familyOfferRows
                                 }
-                                .accessibilityLabel("Upgrade to Pro")
+                            }
+                        }
+
+                        // Switch-to-lifetime offer, quieter tier (annual auto-renew on or unknown).
+                        // Already-cancelled subscribers get the prominent card on the home screen.
+                        if storeService.lifetimeOfferDecision.placement == .settings,
+                           storeService.lifetimeProduct != nil {
+                            settingsSection(title: "Lifetime") {
+                                SwitchToLifetimeCard(placement: .settings, storeService: storeService)
                             }
                         }
 
@@ -375,8 +393,110 @@ struct SettingsView: View {
         } message: {
             Text("The app icon couldn't be changed. Please try again.")
         }
+        .alert("Family Sharing", isPresented: Binding(
+            get: { familyPurchaseMessage != nil },
+            set: { if !$0 { familyPurchaseMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(familyPurchaseMessage ?? "")
+        }
         .onAppear {
             isProIconActive = AppIconManager.isProIconActive
+        }
+        .task {
+            // Prices for the family rows, and auto-renew state (turning it off sends no
+            // transaction update) for whether Family annual subscribers see Family Lifetime.
+            if storeService.products.isEmpty {
+                await storeService.loadProducts()
+            }
+            await storeService.refreshFamilyAnnualRenewalStatus()
+        }
+    }
+
+    // MARK: - Family Offers
+
+    /// Family Upgrade (Lifetime purchasers only) and Family Lifetime rows. Settings is the only
+    /// place either is offered (never the home screen or the Pro upgrade screen).
+    /// Visibility, including the launch flag, is decided by ProEntitlementPolicy.
+    @ViewBuilder
+    private var familyOfferRows: some View {
+        if storeService.shouldOfferFamilyUpgrade, let upgrade = storeService.familyUpgradeProduct {
+            Divider()
+                .background(Color.white.opacity(0.15))
+            familyPurchaseRow(
+                title: "Share Pro with your family",
+                subtitle: "Family Upgrade for Lifetime owners, via Family Sharing",
+                product: upgrade
+            )
+        }
+        if storeService.shouldOfferFamilyLifetime, let familyLifetime = storeService.familyLifetimeProduct {
+            Divider()
+                .background(Color.white.opacity(0.15))
+            familyPurchaseRow(
+                title: "Pro Family Lifetime",
+                subtitle: "One-time purchase. Pro forever for up to 5 family members via Family Sharing",
+                product: familyLifetime
+            )
+        }
+    }
+
+    private func familyPurchaseRow(title: String, subtitle: String, product: Product) -> some View {
+        Button {
+            Task { await purchaseFamilyProduct(product.id) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "person.3.fill")
+                    .foregroundColor(.brandGold)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundColor(.white)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.5))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if purchasingProductID == product.id {
+                    ProgressView().tint(.white)
+                } else {
+                    Text(product.displayPrice)
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.brandGold.opacity(0.35))
+                        .cornerRadius(8)
+                }
+            }
+            .padding(16)
+        }
+        .disabled(purchasingProductID != nil)
+        .accessibilityLabel("\(title). \(subtitle). Purchase for \(product.displayPrice)")
+    }
+
+    /// Buys through StoreKitService's normal purchase path, which re-checks entitlements on success.
+    private func purchaseFamilyProduct(_ productID: String) async {
+        guard purchasingProductID == nil else { return }
+        purchasingProductID = productID
+        defer { purchasingProductID = nil }
+
+        switch await storeService.purchase(productID: productID) {
+        case .success:
+            familyPurchaseMessage = "Pro is now shared with your family. Members of your Family Sharing group get Pro automatically."
+        case .pending:
+            familyPurchaseMessage = StoreKitService.pendingMessage
+        case .cancelled:
+            break
+        case .unverified:
+            familyPurchaseMessage = StoreKitService.unverifiedMessage
+        case .alreadyOwned:
+            familyPurchaseMessage = StoreKitService.alreadyOwnedMessage
+        case .networkError:
+            familyPurchaseMessage = StoreKitService.networkErrorMessage
+        case .failed:
+            familyPurchaseMessage = StoreKitService.purchaseFailedMessage
         }
     }
 

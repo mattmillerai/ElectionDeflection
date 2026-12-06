@@ -42,6 +42,7 @@ final class MockPurchasePerformer: PurchasePerforming, @unchecked Sendable {
 final class MockEntitlementChecker: EntitlementChecking, @unchecked Sendable {
     var isEntitledToReturn = false
     var detailToReturn: EntitlementDetail?
+    var willAutoRenewToReturn: Bool?
     var checkCalled = false
 
     func isEntitled(productIDs: Set<String>) async -> Bool {
@@ -52,6 +53,10 @@ final class MockEntitlementChecker: EntitlementChecking, @unchecked Sendable {
     func entitlementDetail(productIDs: Set<String>) async -> EntitlementDetail? {
         checkCalled = true
         return detailToReturn
+    }
+
+    func willAutoRenew(productID: String) async -> Bool? {
+        willAutoRenewToReturn
     }
 }
 
@@ -120,7 +125,7 @@ final class StoreKitServiceTests: XCTestCase {
         let service = makeService()
         XCTAssertEqual(SharedConstants.proFamilyAnnualProductID, "com.millermedia.ElectionDeflection.pro.family.annual")
         XCTAssertTrue(service.productIDs.contains(SharedConstants.proFamilyAnnualProductID))
-        XCTAssertEqual(service.productIDs.count, 3)
+        XCTAssertEqual(service.productIDs.count, 5)
     }
 
     func testFamilyEntitlementUnlocksPro() async {
@@ -273,6 +278,157 @@ final class StoreKitServiceTests: XCTestCase {
         XCTAssertEqual(individual["familyShareable"] as? Bool, false)
         XCTAssertEqual(individual["displayPrice"] as? String, "9.99")
         XCTAssertLessThan(try XCTUnwrap(family["groupNumber"] as? Int), try XCTUnwrap(individual["groupNumber"] as? Int))
+        // Lifetime is a NonConsumable under top-level "products"; live App Store Connect has it not family-shareable.
+        let products = try XCTUnwrap(json["products"] as? [[String: Any]])
+        let lifetime = try XCTUnwrap(products.first { $0["productID"] as? String == SharedConstants.proLifetimeProductID })
+        XCTAssertEqual(lifetime["type"] as? String, "NonConsumable")
+        XCTAssertEqual(lifetime["familyShareable"] as? Bool, false)
+    }
+
+    // MARK: - Family Lifetime / Family Upgrade
+
+    func testFamilyLifetimeProductIDsInProductIDSet() {
+        let service = makeService()
+        XCTAssertEqual(SharedConstants.proFamilyLifetimeProductID, "com.millermedia.ElectionDeflection.pro.family.lifetime")
+        XCTAssertEqual(SharedConstants.proFamilyUpgradeProductID, "com.millermedia.ElectionDeflection.pro.family.upgrade")
+        XCTAssertTrue(service.productIDs.contains(SharedConstants.proFamilyLifetimeProductID))
+        XCTAssertTrue(service.productIDs.contains(SharedConstants.proFamilyUpgradeProductID))
+    }
+
+    func testStoreKitConfigDeclaresFamilyLifetimeProducts() throws {
+        // Dev-only .storekit file is not bundled into the test host; read it from the source tree.
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ElectionDeflection/ElectionDeflection.storekit")
+        let data = try Data(contentsOf: url)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let products = try XCTUnwrap(json["products"] as? [[String: Any]])
+        func product(_ id: String) throws -> [String: Any] {
+            try XCTUnwrap(products.first { $0["productID"] as? String == id }, "missing \(id)")
+        }
+
+        let lifetime = try product(SharedConstants.proLifetimeProductID)
+        XCTAssertEqual(lifetime["displayPrice"] as? String, "29.99")
+        XCTAssertEqual(lifetime["familyShareable"] as? Bool, false)
+
+        let familyLifetime = try product(SharedConstants.proFamilyLifetimeProductID)
+        XCTAssertEqual(familyLifetime["displayPrice"] as? String, "59.99")
+        XCTAssertEqual(familyLifetime["familyShareable"] as? Bool, true)
+        XCTAssertEqual(familyLifetime["type"] as? String, "NonConsumable")
+
+        let upgrade = try product(SharedConstants.proFamilyUpgradeProductID)
+        XCTAssertEqual(upgrade["displayPrice"] as? String, "29.99")
+        XCTAssertEqual(upgrade["familyShareable"] as? Bool, true)
+        XCTAssertEqual(upgrade["type"] as? String, "NonConsumable")
+
+        // en-US names must match App Store Connect exactly.
+        func localization(_ product: [String: Any]) throws -> [String: Any] {
+            let localizations = try XCTUnwrap(product["localizations"] as? [[String: Any]])
+            return try XCTUnwrap(localizations.first { $0["locale"] as? String == "en_US" })
+        }
+        XCTAssertEqual(familyLifetime["referenceName"] as? String, "Pro Family Lifetime")
+        XCTAssertEqual(try localization(familyLifetime)["displayName"] as? String, "Pro Family Lifetime")
+        XCTAssertEqual(try localization(familyLifetime)["description"] as? String,
+                       "Pro forever for your whole family via Family Sharing")
+        XCTAssertEqual(upgrade["referenceName"] as? String, "Pro Family Upgrade")
+        let upgradeName = try XCTUnwrap(try localization(upgrade)["displayName"] as? String)
+        XCTAssertEqual(upgradeName, "Family Upgrade (Lifetime owners)")
+        XCTAssertLessThanOrEqual(upgradeName.count, 35, "App Store Connect display name limit")
+        XCTAssertEqual(try localization(upgrade)["description"] as? String,
+                       "Share Pro with your family. Requires Lifetime.")
+    }
+
+    func testFamilyLifetimeEntitlementUnlocksProWithFamilyStatus() async {
+        for (productID, shared) in [(SharedConstants.proFamilyLifetimeProductID, false),
+                                    (SharedConstants.proFamilyLifetimeProductID, true),
+                                    (SharedConstants.proFamilyUpgradeProductID, false),
+                                    (SharedConstants.proFamilyUpgradeProductID, true)] {
+            let service = makeService()
+            mockChecker.detailToReturn = EntitlementDetail(productID: productID, expirationDate: nil, isFamilyShared: shared)
+            await service.checkEntitlements()
+
+            XCTAssertTrue(service.isProTier, productID)
+            XCTAssertTrue(SharedDataManager.shared.isProTier, productID)
+            XCTAssertEqual(service.subscriptionStatus, .familyLifetime, productID)
+            XCTAssertEqual(service.subscriptionStatus.displayLabel, "Pro — Family Lifetime")
+            XCTAssertFalse(service.subscriptionStatus.isSubscription)
+            XCTAssertFalse(service.isLapsedSubscriber)
+            XCTAssertEqual(SharedDataManager.shared.proEntitlementSnapshot.productID, productID)
+            XCTAssertFalse(service.shouldOfferFamilyLifetime)
+            XCTAssertFalse(service.shouldOfferFamilyUpgrade)
+        }
+    }
+
+    func testFamilyUpgradeRevokedLifetimeRelocksPro() async {
+        let service = makeService()
+        mockChecker.detailToReturn = EntitlementDetail(productID: SharedConstants.proFamilyUpgradeProductID, expirationDate: nil)
+        await service.checkEntitlements()
+        XCTAssertTrue(service.isProTier)
+
+        // Lifetime refunded: the policy no longer counts the purchased upgrade, so nothing wins.
+        mockChecker.detailToReturn = nil
+        await service.checkEntitlements()
+        XCTAssertFalse(service.isProTier)
+        XCTAssertFalse(SharedDataManager.shared.isProTier)
+        XCTAssertNil(SharedDataManager.shared.proEntitlementSnapshot.productID)
+        XCTAssertEqual(service.subscriptionStatus, .none)
+    }
+
+    func testExistingStatusLabelsUnchanged() {
+        XCTAssertEqual(StoreKitService.SubscriptionStatus.lifetime.displayLabel, "Pro — Lifetime")
+        XCTAssertEqual(StoreKitService.SubscriptionStatus.annual(renewalDate: Date()).displayLabel, "Pro — Annual")
+        XCTAssertEqual(StoreKitService.SubscriptionStatus.familyAnnual(renewalDate: Date()).displayLabel, "Pro — Family Annual")
+    }
+
+    func testFamilyOffersForLifetimeOwner() async {
+        let service = await setEntitlement(SharedConstants.proLifetimeProductID, expires: nil)
+        XCTAssertEqual(service.subscriptionStatus, .lifetime)
+        XCTAssertEqual(service.shouldOfferFamilyUpgrade, SharedConstants.familyLifetimeOffersEnabled)
+        XCTAssertFalse(service.shouldOfferFamilyLifetime)
+        XCTAssertEqual(service.eligibility(for: SharedConstants.proFamilyUpgradeProductID), .allowed)
+        XCTAssertEqual(service.eligibility(for: SharedConstants.proFamilyLifetimeProductID), .blocked(.lifetimeOwned))
+    }
+
+    func testFamilyOffersForFreeAndIndividualAnnual() async {
+        let free = makeService()
+        await free.checkEntitlements()
+        XCTAssertEqual(free.shouldOfferFamilyLifetime, SharedConstants.familyLifetimeOffersEnabled)
+        XCTAssertFalse(free.shouldOfferFamilyUpgrade)
+
+        let annual = await setEntitlement(SharedConstants.proAnnualProductID)
+        XCTAssertEqual(annual.shouldOfferFamilyLifetime, SharedConstants.familyLifetimeOffersEnabled)
+        XCTAssertFalse(annual.shouldOfferFamilyUpgrade)
+    }
+
+    func testFamilyLifetimeOfferForFamilyAnnualFollowsAutoRenew() async {
+        mockChecker.willAutoRenewToReturn = true
+        var service = await setEntitlement(SharedConstants.proFamilyAnnualProductID)
+        XCTAssertEqual(service.familyAnnualWillAutoRenew, true)
+        XCTAssertFalse(service.shouldOfferFamilyLifetime)
+
+        mockChecker.willAutoRenewToReturn = nil
+        service = await setEntitlement(SharedConstants.proFamilyAnnualProductID)
+        XCTAssertFalse(service.shouldOfferFamilyLifetime)
+
+        mockChecker.willAutoRenewToReturn = false
+        await service.refreshFamilyAnnualRenewalStatus()
+        XCTAssertEqual(service.familyAnnualWillAutoRenew, false)
+        XCTAssertEqual(service.shouldOfferFamilyLifetime, SharedConstants.familyLifetimeOffersEnabled)
+    }
+
+    func testFamilyUpgradePurchaseBlockedWithoutLifetime() async {
+        let service = await setEntitlement(SharedConstants.proAnnualProductID)
+        let outcome = await service.purchase(productID: SharedConstants.proFamilyUpgradeProductID)
+        XCTAssertEqual(outcome, .alreadyOwned)
+        XCTAssertFalse(mockPurchaser.purchaseCalled)
+    }
+
+    func testFamilyUpgradePurchaseAllowedForLifetimeOwner() async {
+        let service = await setEntitlement(SharedConstants.proLifetimeProductID, expires: nil)
+        // No Product objects without a StoreKit session: .failed, but not .alreadyOwned, i.e.
+        // eligibility let the purchase through. (Product.purchase() itself is not called here.)
+        let outcome = await service.purchase(productID: SharedConstants.proFamilyUpgradeProductID)
+        XCTAssertEqual(outcome, .failed)
     }
 
     // MARK: - Load Products

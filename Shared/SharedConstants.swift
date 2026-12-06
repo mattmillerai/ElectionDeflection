@@ -27,6 +27,7 @@ enum SharedConstants {
     static let hasCompletedOnboardingKey = "hasCompletedOnboarding"
     static let hasSeenUpgradePromptKey = "hasSeenUpgradePrompt"
     static let onboardingCompletedDateKey = "onboardingCompletedDate"
+    static let lifetimeOfferDismissedPeriodKey = "lifetimeOfferDismissedPeriodEnd"
     static let hasSeenV2WelcomeKey = "hasSeenV2Welcome"
     /// Stores DefaultFilterData.fingerprint as of the last seed, so SharedDataManager can
     /// detect when the bundled filter data (e.g. a new keyword) has changed since and
@@ -59,7 +60,17 @@ enum SharedConstants {
     static let proAnnualProductID = "com.millermedia.ElectionDeflection.pro.annual"
     static let proFamilyAnnualProductID = "com.millermedia.ElectionDeflection.pro.family.annual"
     static let proLifetimeProductID = "com.millermedia.ElectionDeflection.pro.lifetime"
+    /// Non-consumable, family shareable: Pro forever for the whole family.
+    static let proFamilyLifetimeProductID = "com.millermedia.ElectionDeflection.pro.family.lifetime"
+    /// Non-consumable, family shareable add-on for Lifetime owners: shares their Pro with the family.
+    /// For the purchaser it only counts together with a non-revoked Lifetime purchase; family members
+    /// who receive it through Family Sharing get Pro from it alone.
+    static let proFamilyUpgradeProductID = "com.millermedia.ElectionDeflection.pro.family.upgrade"
     static let subscriptionGroupID = "ElectionDeflectionPro"
+
+    /// Launch flag / kill switch for the Family Lifetime and Family Upgrade purchase options.
+    /// false hides BOTH offers everywhere; entitlement from already-owned products is unaffected.
+    static let familyLifetimeOffersEnabled = true
 
     // MARK: - Filter Method Values
 

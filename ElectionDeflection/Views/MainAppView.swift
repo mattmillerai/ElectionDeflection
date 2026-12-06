@@ -205,6 +205,8 @@ private extension MainAppView {
                 .padding(.horizontal, 20)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Pro tier active. \(storeService.subscriptionStatus.displayLabel)")
+
+                SwitchToLifetimeCard(placement: .home, storeService: storeService)
             } else if storeService.isLapsedSubscriber {
                 Button {
                     showingProUpgrade = true
@@ -303,6 +305,193 @@ private extension MainAppView {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 40)
+        }
+    }
+}
+
+
+/// Switch-to-lifetime offer for individual annual subscribers, and the follow-up warning after
+/// they buy lifetime while the annual is still set to renew. Each placement renders only the
+/// decisions that belong there: home gets the prominent card (auto-renew already off) and the
+/// reminder; Settings gets the quieter card (auto-renew on or unknown), inside its section chrome.
+struct SwitchToLifetimeCard: View {
+    let placement: SwitchToLifetimeOffer.Placement
+    @ObservedObject var storeService: StoreKitService
+    @State private var showManageSubscription = false
+    @State private var isPurchasing = false
+    @State private var errorMessage: String?
+
+    static let oneUserNote = "Lifetime is for one person. It is not part of Family Sharing or the Family plan."
+
+    var body: some View {
+        let decision = storeService.lifetimeOfferDecision
+        Group {
+            if decision.placement == placement {
+                switch decision {
+                case .hidden:
+                    EmptyView()
+                case .offer(let periodEnd, let renewal):
+                    if let lifetime = storeService.lifetimeProduct {
+                        if renewal == .autoRenewOff {
+                            prominentOfferCard(periodEnd: periodEnd, price: lifetime.displayPrice)
+                        } else {
+                            settingsOfferContent(periodEnd: periodEnd, renewal: renewal, price: lifetime.displayPrice)
+                        }
+                    }
+                case .cancelReminder:
+                    reminderCard
+                }
+            }
+        }
+        .manageSubscriptionsSheet(isPresented: $showManageSubscription)
+    }
+
+    /// Auto-renew is already off, so there is no double-charge risk to warn about.
+    private func prominentOfferCard(periodEnd: Date, price: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            titleRow("Keep Pro with Lifetime", font: .headline, periodEnd: periodEnd)
+            Text("Your annual plan ends on \(periodEnd.formatted(date: .long, time: .omitted)) and will not renew. Pay \(price) once to keep Pro for good.")
+                .font(.subheadline)
+                .foregroundColor(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Self.oneUserNote)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.7))
+                .fixedSize(horizontal: false, vertical: true)
+            errorText
+            buyButton(price: price)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.1))
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.brandGold.opacity(0.6), lineWidth: 1.5))
+        .padding(.horizontal, 20)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Row content for `SettingsView.settingsSection`, which supplies the background and margins.
+    private func settingsOfferContent(periodEnd: Date, renewal: SwitchToLifetimeOffer.Renewal,
+                                      price: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            titleRow("Switch to Lifetime", font: .body, periodEnd: periodEnd)
+            Text("Pay \(price) once instead of renewing your annual plan. \(Self.oneUserNote)")
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
+            // Unknown renewal: the user may already have cancelled, so the warning is conditional.
+            warningText(renewal == .autoRenewOn
+                ? "Buying Lifetime does not cancel your annual subscription. You must cancel it yourself, or you will be charged for both."
+                : "Buying Lifetime does not cancel your annual subscription. If it is still set to renew, cancel it yourself, or you will be charged for both.",
+                font: .caption.weight(.semibold))
+            errorText
+            HStack(spacing: 12) {
+                buyButton(price: price)
+                Button("Manage Subscription") { showManageSubscription = true }
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.8))
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var reminderCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("One more step: cancel your annual plan")
+                .font(.headline)
+                .foregroundColor(.white)
+            warningText("You now have Lifetime, but your annual subscription is still set to renew. Apple does not cancel it for you. Cancel it now, or you will be charged for both.",
+                        font: .subheadline.weight(.semibold))
+            Button {
+                showManageSubscription = true
+            } label: {
+                Text("Cancel Annual Subscription")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.orange)
+                    .cornerRadius(8)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.1))
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 2))
+        .padding(.horizontal, 20)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func titleRow(_ title: String, font: Font, periodEnd: Date) -> some View {
+        HStack(alignment: .top) {
+            Image(systemName: "infinity")
+                .foregroundColor(.brandGold)
+            Text(title)
+                .font(font)
+                .foregroundColor(.white)
+            Spacer()
+            Button {
+                storeService.dismissLifetimeOffer(periodEnd: periodEnd)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.7))
+                    .padding(8)
+            }
+            .accessibilityLabel("Dismiss")
+        }
+    }
+
+    private func buyButton(price: String) -> some View {
+        Button {
+            Task { await buy() }
+        } label: {
+            Text("Get Lifetime for \(price)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.brandGold.opacity(0.35))
+                .cornerRadius(8)
+        }
+        .disabled(isPurchasing)
+    }
+
+    @ViewBuilder
+    private var errorText: some View {
+        if let errorMessage {
+            Text(errorMessage)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.8))
+        }
+    }
+
+    private func warningText(_ text: String, font: Font) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            Text(text)
+                .font(font)
+                .foregroundColor(.white)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func buy() async {
+        isPurchasing = true
+        errorMessage = nil
+        let outcome = await storeService.purchase(productID: SharedConstants.proLifetimeProductID)
+        isPurchasing = false
+        switch outcome {
+        case .success, .cancelled: break // success: the reminder shows only if the annual still renews
+        case .pending: errorMessage = StoreKitService.pendingMessage
+        case .networkError: errorMessage = StoreKitService.networkErrorMessage
+        case .unverified: errorMessage = StoreKitService.unverifiedMessage
+        case .alreadyOwned: errorMessage = StoreKitService.alreadyOwnedMessage
+        case .failed: errorMessage = StoreKitService.purchaseFailedMessage
         }
     }
 }
