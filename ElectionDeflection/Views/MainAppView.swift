@@ -311,9 +311,10 @@ private extension MainAppView {
 
 
 /// Switch-to-lifetime offer for individual annual subscribers, and the follow-up warning after
-/// they buy lifetime while the annual is still set to renew. Each placement renders only the
-/// decisions that belong there: home gets the prominent card (auto-renew already off) and the
-/// reminder; Settings gets the quieter card (auto-renew on or unknown), inside its section chrome.
+/// they buy Lifetime, Family Lifetime, or the Family Upgrade while the annual is still set to
+/// renew. Each placement renders only the decisions that belong there: home gets the prominent
+/// card (auto-renew already off) and the reminder; Settings gets the quieter card (auto-renew on
+/// or unknown), inside its section chrome.
 struct SwitchToLifetimeCard: View {
     let placement: SwitchToLifetimeOffer.Placement
     @ObservedObject var storeService: StoreKitService
@@ -321,7 +322,7 @@ struct SwitchToLifetimeCard: View {
     @State private var isPurchasing = false
     @State private var errorMessage: String?
 
-    static let oneUserNote = "Lifetime is for one person. It is not part of Family Sharing or the Family plan."
+    static let oneUserNote = SwitchToLifetimeOffer.lifetimeOneUserNote
 
     var body: some View {
         let decision = storeService.lifetimeOfferDecision
@@ -338,8 +339,8 @@ struct SwitchToLifetimeCard: View {
                             settingsOfferContent(periodEnd: periodEnd, renewal: renewal, price: lifetime.displayPrice)
                         }
                     }
-                case .cancelReminder:
-                    reminderCard
+                case .cancelReminder(let plan):
+                    reminderCard(plan: plan)
                 }
             }
         }
@@ -397,17 +398,17 @@ struct SwitchToLifetimeCard: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var reminderCard: some View {
+    private func reminderCard(plan: SwitchToLifetimeOffer.LifetimePlan) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("One more step: cancel your annual plan")
+            Text(SwitchToLifetimeOffer.cancelReminderTitle)
                 .font(.headline)
                 .foregroundColor(.white)
-            warningText("You now have Lifetime, but your annual subscription is still set to renew. Apple does not cancel it for you. Cancel it now, or you will be charged for both.",
+            warningText(SwitchToLifetimeOffer.cancelReminderBody(for: plan),
                         font: .subheadline.weight(.semibold))
             Button {
                 showManageSubscription = true
             } label: {
-                Text("Cancel Annual Subscription")
+                Text(SwitchToLifetimeOffer.cancelReminderButtonTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 14)
