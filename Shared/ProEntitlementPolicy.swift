@@ -310,12 +310,47 @@ extension ProEntitlementPolicy {
 // MARK: - Switch-to-lifetime offer
 
 /// Decides whether an individual annual subscriber sees the "switch to lifetime" card (and how
-/// prominently), and whether a lifetime owner still needs the "cancel your annual" reminder.
-/// Foundation-only.
+/// prominently), and whether an owner of a lifetime-type product (Lifetime, Family Lifetime, or
+/// the Family Upgrade) still needs the "cancel your annual" reminder. Foundation-only.
 ///
-/// Scope: every active individual annual subscriber. Family Annual is excluded on purpose:
-/// lifetime is a single-user purchase and is not part of Family Sharing or the Family plan.
+/// Scope of the pre-purchase card: every active individual annual subscriber. Family Annual is
+/// excluded on purpose: lifetime is a single-user purchase and is not itself shared through
+/// Family Sharing. Family offers live in Settings only.
 enum SwitchToLifetimeOffer {
+    /// Note shown on the switch-to-lifetime card. Points to Settings for the family option; the
+    /// card itself never offers a family purchase.
+    static let lifetimeOneUserNote = "Lifetime is for one person and is not shared through Family Sharing. To cover your family, add Share Pro with your family in Settings."
+
+    /// The lifetime-type product that won the entitlement, used to word the cancel reminder.
+    enum LifetimePlan: Equatable {
+        case lifetime, familyLifetime, familyUpgrade
+
+        init?(productID: String?) {
+            switch productID {
+            case SharedConstants.proLifetimeProductID?: self = .lifetime
+            case SharedConstants.proFamilyLifetimeProductID?: self = .familyLifetime
+            case SharedConstants.proFamilyUpgradeProductID?: self = .familyUpgrade
+            default: return nil
+            }
+        }
+
+        /// User-facing plan name as used in the reminder.
+        var displayName: String {
+            switch self {
+            case .lifetime: return "Lifetime"
+            case .familyLifetime: return "Family Lifetime"
+            case .familyUpgrade: return "Share Pro with your family"
+            }
+        }
+    }
+
+    static let cancelReminderTitle = "One more step: cancel your annual plan"
+    static let cancelReminderButtonTitle = "Cancel Annual Subscription"
+
+    static func cancelReminderBody(for plan: LifetimePlan) -> String {
+        "You now have \(plan.displayName), but your annual subscription is still set to renew. Apple does not cancel it for you. Cancel it now, or you will be charged for both."
+    }
+
     /// Expirations this close to the dismissed one count as the same renewal period (StoreKit /
     /// snapshot date jitter). A renewal moves the expiration about a year, far beyond this.
     static let samePeriodTolerance: TimeInterval = 86_400
@@ -344,8 +379,9 @@ enum SwitchToLifetimeOffer {
         case hidden
         /// Pre-purchase card. `periodEnd` identifies the renewal period for dismissal.
         case offer(periodEnd: Date, renewal: Renewal)
-        /// Lifetime is owned but the individual annual is still set to auto-renew.
-        case cancelReminder
+        /// A lifetime-type product (`plan`) is owned but the individual annual is still set to
+        /// auto-renew.
+        case cancelReminder(plan: LifetimePlan)
 
         /// Already-cancelled subscribers get the prominent home card; auto-renew on or unknown
         /// get the quieter Settings card. Unknown is never treated as cancelled.
@@ -370,8 +406,8 @@ enum SwitchToLifetimeOffer {
                          dismissedPeriodEnd: Date?,
                          now: Date = Date()) -> Decision {
         let renewal = Renewal(willAutoRenew: annualWillAutoRenew)
-        if productID == SharedConstants.proLifetimeProductID {
-            return renewal == .autoRenewOn ? .cancelReminder : .hidden
+        if ProEntitlementPolicy.isLifetimeProduct(productID), let plan = LifetimePlan(productID: productID) {
+            return renewal == .autoRenewOn ? .cancelReminder(plan: plan) : .hidden
         }
         guard productID == SharedConstants.proAnnualProductID,
               let end = expirationDate, end > now else { return .hidden }
